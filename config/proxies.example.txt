@@ -1,0 +1,2 @@
+# Optional. One proxy per line.
+# socks5://username:password@host:port

@@ -1,0 +1,6 @@
+SCENE 1
+Emma: [happy] Hello, Liam!
+Liam: [happy] Hi, Emma!
+
+SCENE 2
+System Messenger: ALERT: Example scene completed.

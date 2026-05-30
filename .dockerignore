@@ -1,0 +1,26 @@
+# Git and editor metadata
+.git
+.gitignore
+.idea
+.vscode
+
+# Secrets
+.env
+.env.*
+config/api_eleven.txt
+config/proxies.txt
+
+# Runtime data
+storage
+audio
+input/dialogue.txt
+config/available_voices.json
+
+# Python cache
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.venv
+venv
