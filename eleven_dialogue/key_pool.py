@@ -170,15 +170,11 @@ class ApiKeyPool:
 
         if error_kind == "unusual_activity":
             print(
-                "  [STOP] ElevenLabs вернул detected_unusual_activity. "
+                "  [PURGE] ElevenLabs вернул detected_unusual_activity. "
                 "Удаляю проблемную пару API-ключ + прокси из рабочих файлов."
             )
             self.purge_state_from_files(state)
             self.disable_state(state, reason)
-            raise DetectedUnusualActivityError(
-                "ElevenLabs остановил Free Tier для текущего подключения из-за unusual activity. "
-                "Проблемные ключ и прокси удалены из рабочих файлов."
-            )
 
         if error_kind == "unauthorized":
             print(
