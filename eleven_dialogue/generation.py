@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from .audio import (
     batch_inputs,
     concat_audio_files,
@@ -16,6 +18,9 @@ from .audio import (
 )
 from .key_pool import ApiKeyPool, request_dialogue_audio_with_key_pool
 from .models import Scene
+
+
+logger_wrapper: Any = logger
 
 
 def generate_scene_audio(
@@ -32,18 +37,20 @@ def generate_scene_audio(
     timeout: int,
     sleep_between_requests: float,
     dry_run: bool,
+    log: Any = None,
+    max_download_retries: int = 3,
 ) -> dict[str, Any]:
+    """Генерирует аудио для одной сцены. Поддерживает многопоточность."""
+    if log is None:
+        log = logger_wrapper
+
     output_path = output_path_for_scene(out_dir, scene_index, output_format)
 
     inputs = scene_to_inputs(scene, voices, max_chars_per_request)
     batches = batch_inputs(inputs, max_chars_per_request)
 
-    print()
-    print(f"[SCENE {scene_index}] {scene.title}")
-    print(f"Реплик: {len(scene.utterances)}")
-    print(f"Запросов к API: {len(batches)}")
-    print(f"Символов всего: {count_chars(inputs)}")
-    print(f"Файл: {output_path}")
+    # Логируем через loguru (один вывод в лог)
+    log.info(f"[SCENE {scene_index}] {scene.title} | реплик: {len(scene.utterances)}, запросов: {len(batches)}, символов: {count_chars(inputs)}")
 
     if dry_run:
         return {
@@ -57,7 +64,7 @@ def generate_scene_audio(
         }
 
     if output_path.exists() and output_path.stat().st_size > 0:
-        print(f"Уже готово, пропускаю: {output_path}")
+        log.info(f"[SCENE {scene_index}] Пропускаю (файл уже существует)")
         return {
             "scene_index": scene_index,
             "title": scene.title,
@@ -77,14 +84,11 @@ def generate_scene_audio(
 
     part_files: list[Path] = []
 
+    log.info(f"[SCENE {scene_index}] Начинаю генерацию в {output_path}")
+
     try:
         for batch_index, batch in enumerate(batches, start=1):
             part_path = temp_dir / f"part_{batch_index:03d}{extension}"
-
-            print(
-                f"  -> Генерация части {batch_index}/{len(batches)} "
-                f"({count_chars(batch)} символов)"
-            )
 
             audio_bytes = request_dialogue_audio_with_key_pool(
                 key_pool=key_pool,
@@ -94,6 +98,9 @@ def generate_scene_audio(
                 language_code=language_code,
                 retries=retries,
                 timeout=timeout,
+                scene_index=scene_index,
+                logger=log,
+                max_download_retries=max_download_retries,
             )
 
             part_path.write_bytes(audio_bytes)
@@ -112,6 +119,8 @@ def generate_scene_audio(
     parts_root = out_dir / "_parts"
     if parts_root.exists() and not any(parts_root.iterdir()):
         parts_root.rmdir()
+
+    log.success(f"[SCENE {scene_index}] Готово: {output_path}")
 
     return {
         "scene_index": scene_index,
@@ -149,4 +158,39 @@ def write_manifest(path: Path, manifest: list[dict[str, Any]]) -> None:
     path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
+    )
+
+
+def generate_scene_audio_async(
+    scene_index: int,
+    scene: Scene,
+    voices: dict[str, str],
+    key_pool: ApiKeyPool,
+    out_dir: Path,
+    model_id: str,
+    output_format: str,
+    language_code: str | None,
+    max_chars_per_request: int,
+    retries: int,
+    timeout: int,
+    log: Any = None,
+    max_download_retries: int = 3,
+) -> dict[str, Any]:
+    """Обёртка для использования с ThreadPoolExecutor."""
+    return generate_scene_audio(
+        scene=scene,
+        scene_index=scene_index,
+        voices=voices,
+        key_pool=key_pool,
+        out_dir=out_dir,
+        model_id=model_id,
+        output_format=output_format,
+        language_code=language_code,
+        max_chars_per_request=max_chars_per_request,
+        retries=retries,
+        timeout=timeout,
+        sleep_between_requests=0.0,  # Без задержек в async режиме
+        dry_run=False,
+        log=log,
+        max_download_retries=max_download_retries,
     )

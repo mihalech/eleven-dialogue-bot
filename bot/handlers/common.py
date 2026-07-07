@@ -7,43 +7,48 @@ from pathlib import Path
 from aiogram import Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton
 from redis.asyncio import Redis
 
 from bot.config import Settings
 from bot.services.files import remove_directory
-from bot.services.jobs import get_last_job, get_queue_position, request_cancel
+from bot.services.jobs import force_delete_job, get_last_job, get_queue_position, request_cancel
 from bot.states import UploadStates
 
 router = Router()
 
 
 async def _start_upload(message: Message, state: FSMContext, settings: Settings) -> None:
-    data = await state.get_data()
-    old_workspace_raw = data.get("upload_workspace")
-
-    if old_workspace_raw:
-        remove_directory(Path(old_workspace_raw))
-
+    # НЕ чистим workspace - позволяем создавать несколько задач
     upload_id = uuid.uuid4().hex[:12]
     workspace = settings.uploads_dir / str(message.from_user.id) / upload_id
     (workspace / "input").mkdir(parents=True, exist_ok=False)
 
     await state.clear()
-    await state.set_state(UploadStates.waiting_for_voice_json)
+    await state.set_state(UploadStates.waiting_for_mode)
     await state.update_data(upload_workspace=str(workspace))
 
+    keyboard = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🎙 Диалог"), KeyboardButton(text="📝 Текст")]
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+    )
+
     await message.answer(
-        "Отправь файл <b>voice.json</b> с голосами персонажей.",
-        parse_mode="HTML",
+        "Выберите режим генерации:",
+        reply_markup=keyboard,
     )
 
 
 @router.message(CommandStart())
 async def start_command(message: Message, state: FSMContext, settings: Settings) -> None:
     await message.answer(
-        "🎙 <b>ElevenLabs Dialogue Bot</b>\n\n"
-        "Бот принимает два файла и отправляет готовые сцены по мере генерации.",
+        "🎙 <b>ElevenLabs Dialogue & Text Bot</b>\n\n"
+        "Бот поддерживает два режима работы:\n"
+        "- <b>🎙 Диалог</b>: озвучка по ролям с использованием voice.json и dialogue.txt.\n"
+        "- <b>📝 Текст</b>: озвучка простого текста одним голосом (выбор голоса интерактивно + отправка текста).",
         parse_mode="HTML",
     )
     await _start_upload(message, state, settings)
@@ -57,14 +62,19 @@ async def new_command(message: Message, state: FSMContext, settings: Settings) -
 @router.message(Command("help"))
 async def help_command(message: Message) -> None:
     await message.answer(
-        "Формат работы:\n"
-        "1. Отправь <b>voice.json</b>.\n"
-        "2. Отправь <b>dialogue.txt</b>.\n"
-        "3. Дождись отправки scene_N.mp3.\n\n"
+        "🎙 <b>Режим диалога:</b>\n"
+        "1. Отправьте <b>voice.json</b>.\n"
+        "2. Отправьте <b>dialogue.txt</b>.\n"
+        "3. Дождитесь отправки сцен scene_N.mp3.\n\n"
+        "📝 <b>Режим генерации текста:</b>\n"
+        "1. Выберите голос из списка или популярных кнопок.\n"
+        "2. Отправьте файл text.txt или просто напишите текст сообщением.\n"
+        "3. Дождитесь отправки готового аудиофайла.\n\n"
         "Команды:\n"
-        "/new — начать новую загрузку\n"
+        "/new — начать новую задачу\n"
         "/status — статус последней задачи\n"
-        "/cancel — запросить отмену",
+        "/cancel — отмена текущей задачи/загрузки\n"
+        "/cancel --force — полное удаление задачи (для зависших)",
         parse_mode="HTML",
     )
 
@@ -101,6 +111,10 @@ async def status_command(message: Message, redis: Redis, settings: Settings) -> 
 
 @router.message(Command("cancel"))
 async def cancel_command(message: Message, state: FSMContext, redis: Redis, settings: Settings) -> None:
+    # /cancel --force - полностью удалить задачу
+    text_parts = message.text.split() if message.text else []
+    force_delete = "--force" in text_parts or "-f" in text_parts
+
     current_state = await state.get_state()
 
     if current_state is not None:
@@ -108,7 +122,14 @@ async def cancel_command(message: Message, state: FSMContext, redis: Redis, sett
         workspace_raw = data.get("upload_workspace")
         remove_directory(Path(workspace_raw) if workspace_raw else None)
         await state.clear()
-        await message.answer("Текущая загрузка файлов отменена.")
+        from bot.handlers.uploads import _get_idle_keyboard
+        await message.answer("❌ Текущая загрузка файлов отменена.", reply_markup=_get_idle_keyboard())
+        return
+
+    if force_delete:
+        success, text = await force_delete_job(redis, settings, message.from_user.id)
+        emoji = "✅" if success else "⚠️"
+        await message.answer(f"{emoji} {text}")
         return
 
     _, text = await request_cancel(redis, settings, message.from_user.id)

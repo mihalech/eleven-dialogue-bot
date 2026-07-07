@@ -8,7 +8,7 @@ from typing import Any
 import requests
 
 from .audio import count_chars
-from .constants import API_URL, RETRYABLE_HTTP_STATUSES, USER_URL
+from .constants import API_URL, RETRYABLE_HTTP_STATUSES, USER_URL, DOWNLOAD_TIMEOUT_THRESHOLD
 from .network import build_requests_proxies, mask_proxy
 from .progress import show_waiting_progress
 
@@ -90,6 +90,8 @@ def request_dialogue_audio(
     retries: int,
     timeout: int,
     proxy_url: str | None = None,
+    scene_index: int | None = None,
+    max_download_retries: int = 3,
 ) -> bytes:
     headers = {
         "xi-api-key": api_key,
@@ -108,11 +110,15 @@ def request_dialogue_audio(
         "output_format": output_format,
     }
 
+    total_attempts = retries * max_download_retries
     last_error: str | None = None
 
-    for attempt in range(1, retries + 1):
+    for attempt in range(1, total_attempts + 1):
+        req_attempt = (attempt - 1) // max_download_retries + 1
+        dl_attempt = (attempt - 1) % max_download_retries + 1
+
         label = (
-            f"запрос {attempt}/{retries}, "
+            f"запрос {req_attempt}/{max_download_retries}, "
             f"реплик: {len(inputs)}, "
             f"символов: {count_chars(inputs)}, "
             f"proxy: {mask_proxy(proxy_url)}"
@@ -121,7 +127,7 @@ def request_dialogue_audio(
         stop_event = threading.Event()
         progress_thread = threading.Thread(
             target=show_waiting_progress,
-            args=(stop_event, label),
+            args=(stop_event, label, scene_index),
             daemon=True,
         )
 
@@ -141,19 +147,33 @@ def request_dialogue_audio(
             stop_event.set()
             progress_thread.join(timeout=1)
 
-            print(f"  <- HTTP {response.status_code}")
+            if response.status_code >= 400:
+                print(f"  ❌ HTTP {response.status_code}")
+                error_text = response.text[:1500]
+                last_error = f"HTTP {response.status_code}: {error_text}"
 
-            if response.status_code < 400:
-                audio_chunks: list[bytes] = []
-                downloaded = 0
+                if response.status_code not in RETRYABLE_HTTP_STATUSES:
+                    if "detected_unusual_activity" in error_text.lower() or "unusual activity" in error_text.lower():
+                        # Переключаемся на следующий ключ сразу
+                        raise RuntimeError(f"detected_unusual_activity: {error_text[:200]}")
+                    if response.status_code == 401:
+                        # Невалидный ключ - переключаемся
+                        raise RuntimeError(f"unauthorized: HTTP 401")
+                    break
 
-                content_length_raw = response.headers.get("Content-Length")
-                content_length = (
-                    int(content_length_raw)
-                    if content_length_raw and content_length_raw.isdigit()
-                    else None
-                )
+                if req_attempt < retries:
+                    sleep_seconds = min(2 ** req_attempt, 30)
+                    print(f"  Ошибка запроса: {last_error}")
+                    print(f"  Повтор через {sleep_seconds} сек. Попытка {req_attempt}/{retries}")
+                    time.sleep(sleep_seconds)
+                continue
 
+            # HTTP 200 - пробуем скачать
+            print(f"  📥 Скачивание (попытка {dl_attempt}/{max_download_retries})...")
+            audio_chunks: list[bytes] = []
+            downloaded = 0
+
+            try:
                 for chunk in response.iter_content(chunk_size=8192):
                     if not chunk:
                         continue
@@ -161,17 +181,10 @@ def request_dialogue_audio(
                     audio_chunks.append(chunk)
                     downloaded += len(chunk)
 
-                    if content_length:
-                        percent = downloaded / content_length * 100
-                        sys.stdout.write(
-                            f"\r  <- Скачивание аудио: {downloaded / 1024:.1f} KB / "
-                            f"{content_length / 1024:.1f} KB ({percent:.1f}%)"
-                        )
-                    else:
-                        sys.stdout.write(
-                            f"\r  <- Скачивание аудио: {downloaded / 1024:.1f} KB"
-                        )
-
+                    kb = downloaded / 1024
+                    sys.stdout.write(
+                        f"\r  <- {kb:.1f} KB"
+                    )
                     sys.stdout.flush()
 
                 sys.stdout.write("\n")
@@ -180,21 +193,36 @@ def request_dialogue_audio(
                 audio_bytes = b"".join(audio_chunks)
 
                 if not audio_bytes:
-                    raise RuntimeError("ElevenLabs вернул пустой аудиофайл.")
+                    last_error = "ElevenLabs вернул пустой аудиофайл"
+                    print(f"  [!] {last_error}")
+                    raise RuntimeError(last_error)
 
-                print(f"  <- Аудио получено: {len(audio_bytes) / 1024:.1f} KB")
+                print(f"  ✅ Аудио получено: {len(audio_bytes) / 1024:.1f} KB")
                 return audio_bytes
 
-            error_text = response.text[:1500]
-            last_error = f"HTTP {response.status_code}: {error_text}"
+            except requests.RequestException as exc:
+                last_error = f"download_error: {exc}"
+                print(f"  [!] Ошибка скачивания: {exc}")
 
-            if response.status_code not in RETRYABLE_HTTP_STATUSES:
-                break
+                if dl_attempt < max_download_retries:
+                    print(f"  Повтор через 1 сек...")
+                    time.sleep(1)
+                    continue
 
         except requests.Timeout:
             stop_event.set()
             progress_thread.join(timeout=1)
             last_error = f"timeout после {timeout} сек"
+
+            if (attempt % max_download_retries) == 0 and req_attempt < retries:
+                sleep_seconds = min(2 ** req_attempt, 30)
+                print(f"  Ошибка запроса: {last_error}")
+                print(f"  Повтор через {sleep_seconds} сек. Попытка {req_attempt}/{retries}")
+                time.sleep(sleep_seconds)
+
+        except RuntimeError:
+            # Это наши ошибки (пустой файл, unusual_activity) - переключаем ключ
+            raise
 
         except requests.RequestException as exc:
             stop_event.set()
@@ -208,11 +236,5 @@ def request_dialogue_audio(
             stop_event.set()
             progress_thread.join(timeout=1)
             raise
-
-        if attempt < retries:
-            sleep_seconds = min(2 ** attempt, 30)
-            print(f"  Ошибка запроса: {last_error}")
-            print(f"  Повтор через {sleep_seconds} сек. Попытка {attempt}/{retries}")
-            time.sleep(sleep_seconds)
 
     raise RuntimeError(f"ElevenLabs API error: {last_error}")

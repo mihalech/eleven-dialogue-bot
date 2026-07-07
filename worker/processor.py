@@ -71,9 +71,9 @@ def process_job(
         return
 
     workspace = _safe_workspace(settings, fields["workspace"])
-    dialogue_file = workspace / "input" / "dialogue.txt"
-    voices_file = workspace / "input" / "voice.json"
     out_dir = workspace / "audio"
+
+    job_type = redis.hget(key, "job_type") or "dialogue"
 
     redis.zrem(settings.queue_index, job_id)
     redis.hset(
@@ -85,59 +85,123 @@ def process_job(
         },
     )
 
-    total_scenes = redis.hget(key, "total_scenes") or "?"
-    _publish_event(
-        redis,
-        settings,
-        event="job_started",
-        job_id=job_id,
-        telegram_chat_id=telegram_chat_id,
-        total_scenes=str(total_scenes),
-    )
-
     def should_cancel() -> bool:
         return redis.hget(key, "cancel_requested") == "1"
 
-    def on_scene_ready(path: Path, scene_index: int, total: int) -> None:
-        redis.hset(key, mapping={"completed_scenes": str(scene_index)})
-        _publish_event(
-            redis,
-            settings,
-            event="scene_ready",
-            job_id=job_id,
-            telegram_chat_id=telegram_chat_id,
-            scene_index=str(scene_index),
-            total_scenes=str(total),
-            file_path=str(path),
-        )
-
     try:
-        result = generate_dialogue_task(
-            dialogue_file=dialogue_file,
-            voices_file=voices_file,
-            api_keys_file=settings.api_keys_file,
-            proxies_file=settings.proxies_file,
-            out_dir=out_dir,
-            on_scene_ready=on_scene_ready,
-            should_cancel=should_cancel,
-        )
+        if job_type == "text":
+            text_file = workspace / "input" / "text.txt"
+            voice_id = redis.hget(key, "voice_id") or ""
+            out_file = out_dir / f"output.mp3"
 
-        redis.hset(
-            key,
-            mapping={
-                "status": "completed",
-                "completed_scenes": str(result.generated_scenes),
-                "finished_at": utc_now_iso(),
-            },
-        )
-        _publish_event(
-            redis,
-            settings,
-            event="job_completed",
-            job_id=job_id,
-            telegram_chat_id=telegram_chat_id,
-            total_scenes=str(result.total_scenes),
-        )
+            _publish_event(
+                redis,
+                settings,
+                event="job_started",
+                job_id=job_id,
+                telegram_chat_id=telegram_chat_id,
+                total_scenes="1",
+            )
+
+            from eleven_dialogue.service import generate_text_task
+
+            generate_text_task(
+                text_file=text_file,
+                voice_id=voice_id,
+                api_keys_file=settings.api_keys_file,
+                proxies_file=settings.proxies_file,
+                out_file=out_file,
+                should_cancel=should_cancel,
+            )
+
+            redis.hset(
+                key,
+                mapping={
+                    "status": "completed",
+                    "completed_scenes": "1",
+                    "finished_at": utc_now_iso(),
+                },
+            )
+            _publish_event(
+                redis,
+                settings,
+                event="scene_ready",
+                job_id=job_id,
+                telegram_chat_id=telegram_chat_id,
+                scene_index="1",
+                total_scenes="1",
+                file_path=str(out_file),
+            )
+            _publish_event(
+                redis,
+                settings,
+                event="job_completed",
+                job_id=job_id,
+                telegram_chat_id=telegram_chat_id,
+                total_scenes="1",
+            )
+        else:
+            dialogue_file = workspace / "input" / "dialogue.txt"
+            voices_file = workspace / "input" / "voice.json"
+
+            total_scenes = redis.hget(key, "total_scenes") or "?"
+            print("=" * 50)
+            print(f"🚀 Задача #{job_id} - НАЧАТА ГЕНЕРАЦИЯ")
+            print(f"   Сцен: {total_scenes}")
+            print("=" * 50)
+
+            _publish_event(
+                redis,
+                settings,
+                event="job_started",
+                job_id=job_id,
+                telegram_chat_id=telegram_chat_id,
+                total_scenes=str(total_scenes),
+            )
+
+            def on_scene_ready(path: Path, scene_index: int, total: int) -> None:
+                redis.hset(key, mapping={"completed_scenes": str(scene_index)})
+                _publish_event(
+                    redis,
+                    settings,
+                    event="scene_ready",
+                    job_id=job_id,
+                    telegram_chat_id=telegram_chat_id,
+                    scene_index=str(scene_index),
+                    total_scenes=str(total),
+                    file_path=str(path),
+                )
+
+            result = generate_dialogue_task(
+                dialogue_file=dialogue_file,
+                voices_file=voices_file,
+                api_keys_file=settings.api_keys_file,
+                proxies_file=settings.proxies_file,
+                out_dir=out_dir,
+                on_scene_ready=on_scene_ready,
+                should_cancel=should_cancel,
+            )
+
+            redis.hset(
+                key,
+                mapping={
+                    "status": "completed",
+                    "completed_scenes": str(result.generated_scenes),
+                    "finished_at": utc_now_iso(),
+                },
+            )
+            print("=" * 50)
+            print(f"✅ Задача #{job_id} - ЗАВЕРШЕНА")
+            print(f"   Сгенерировано сцен: {result.generated_scenes}/{result.total_scenes}")
+            print("=" * 50)
+            _publish_event(
+                redis,
+                settings,
+                event="job_completed",
+                job_id=job_id,
+                telegram_chat_id=telegram_chat_id,
+                total_scenes=str(result.total_scenes),
+            )
 
     except GenerationCancelledError:
         redis.hset(

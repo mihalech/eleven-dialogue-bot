@@ -46,11 +46,12 @@ async def _send_event(
     job_id = fields.get("job_id", "unknown")
 
     if event_type == "job_started":
-        await bot.send_message(
-            chat_id,
-            f"▶️ Задача #{job_id} запущена.\n"
-            f"Сцен: {fields.get('total_scenes', '?')}.",
-        )
+        job_type = await redis.hget(f"dialogue:job:{job_id}", "job_type") or "dialogue"
+        if job_type == "text":
+            msg_text = f"▶️ Задача #{job_id} (генерация текста) запущена."
+        else:
+            msg_text = f"▶️ Задача #{job_id} запущена.\nСцен: {fields.get('total_scenes', '?')}."
+        await bot.send_message(chat_id, msg_text)
         return
 
     if event_type == "scene_ready":
@@ -66,20 +67,30 @@ async def _send_event(
         if not path.exists():
             raise FileNotFoundError(f"Не найден готовый аудиофайл: {path}")
 
+        job_type = await redis.hget(f"dialogue:job:{job_id}", "job_type") or "dialogue"
+        if job_type == "text":
+            caption = "✅ Аудиофайл успешно сгенерирован!"
+        else:
+            caption = f"📤 Сцена {scene_index} из {total_scenes} готова. Отправляю..."
+
+        # Отправляем по мере готовности (не накапливаем)
         await bot.send_document(
             chat_id,
             FSInputFile(path),
-            caption=f"✅ Сцена {scene_index} из {total_scenes} готова.",
+            caption=caption,
         )
         await redis.sadd(delivered_key, scene_index)
+        # Небольшая пауза между отправками, чтобы не спамить Telegram
+        await asyncio.sleep(0.1)
         return
 
     if event_type == "job_completed":
-        await bot.send_message(
-            chat_id,
-            f"✅ Задача #{job_id} завершена.\n"
-            f"Готово сцен: {fields.get('total_scenes', '?')}.",
-        )
+        job_type = await redis.hget(f"dialogue:job:{job_id}", "job_type") or "dialogue"
+        if job_type == "text":
+            msg_text = f"✅ Задача #{job_id} завершена."
+        else:
+            msg_text = f"✅ Задача #{job_id} завершена.\nГотово сцен: {fields.get('total_scenes', '?')}."
+        await bot.send_message(chat_id, msg_text)
         return
 
     if event_type == "job_cancelled":

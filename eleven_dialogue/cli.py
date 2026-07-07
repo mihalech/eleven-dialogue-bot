@@ -9,6 +9,7 @@ from .constants import (
     DEFAULT_DIALOGUE_FILE,
     DEFAULT_LANGUAGE_CODE,
     DEFAULT_MAX_CHARS_PER_REQUEST,
+    DEFAULT_MAX_DOWNLOAD_RETRIES,
     DEFAULT_MODEL_ID,
     DEFAULT_OUT_DIR,
     DEFAULT_OUTPUT_FORMAT,
@@ -109,6 +110,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Пауза между запросами к API в секундах. По умолчанию: {DEFAULT_SLEEP_BETWEEN_REQUESTS}",
     )
     parser.add_argument(
+        "--max-download-retries",
+        type=int,
+        default=DEFAULT_MAX_DOWNLOAD_RETRIES,
+        help=f"Повторные попытки скачивания аудио. По умолчанию: {DEFAULT_MAX_DOWNLOAD_RETRIES}",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Только проверить разбор сцен, голосов и символов, без генерации аудио.",
@@ -132,19 +139,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_arg_parser().parse_args()
 
-    print("Настройки запуска:")
-    print(f"  Диалог: {args.dialogue_file}")
-    print(f"  Голоса: {args.voices}")
-    print(f"  API-ключи: {args.api_keys}")
-    print(f"  Прокси: {args.proxies}")
-    print(f"  Выходная папка: {args.out}")
-    print(f"  Модель: {args.model_id}")
-    print(f"  Формат: {args.output_format}")
-    print(f"  Язык: {args.language_code}")
-    print(f"  Max chars: {args.max_chars}")
-    print(f"  Timeout: {args.timeout} сек")
-    print(f"  Retries: {args.retries}")
-    print(f"  Dry run: {args.dry_run}")
+    print("=" * 50)
+    print("🔧 Настройки запуска:")
+    print(f"  📄 Диалог: {args.dialogue_file}")
+    print(f"  🎤 Голоса: {args.voices}")
+    print(f"  🔑 API-ключи: {args.api_keys}")
+    print(f"  🌐 Прокси: {args.proxies}")
+    print(f"  📁 Выход: {args.out}")
+    print(f"  🤖 Модель: {args.model_id}")
+    print(f"  🔊 Формат: {args.output_format}")
+    print(f"  🌍 Язык: {args.language_code}")
+    print(f"  📏 Max chars: {args.max_chars}")
+    print(f"  ⏱ Timeout: {args.timeout} сек")
+    print(f"  🔁 Retries: {args.retries}")
+    print(f"  🔽 Download retries: {args.max_download_retries}")
+    print(f"  💤 Sleep: {args.sleep} сек")
+    print(f"  🏃 Dry run: {args.dry_run}")
+    print("=" * 50)
     print()
 
     if not args.dialogue_file.exists():
@@ -174,10 +185,12 @@ def main() -> int:
         max_chars_per_request=args.max_chars,
     )
 
-    print(f"Найдено сцен: {len(scenes)}")
-    print(f"Всего реплик: {total_replicas}")
-    print(f"Всего символов в диалоге: {total_chars}")
-    print(f"Символов к генерации сейчас: {planned_chars}")
+    print()
+    print("📊 Статистика:")
+    print(f"  🎬 Найдено сцен: {len(scenes)}")
+    print(f"  🗣 Всего реплик: {total_replicas}")
+    print(f"  🔤 Всего символов в диалоге: {total_chars}")
+    print(f"  🔤 Символов к генерации сейчас: {planned_chars}")
 
     key_pool: ApiKeyPool | None = None
 
@@ -218,6 +231,7 @@ def main() -> int:
                 timeout=args.timeout,
                 sleep_between_requests=args.sleep,
                 dry_run=args.dry_run,
+                max_download_retries=args.max_download_retries,
             )
 
             manifest.append(item)

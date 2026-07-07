@@ -24,3 +24,7 @@ DEFAULT_MAX_CHARS_PER_REQUEST = 1800
 MAX_UNIQUE_VOICES_PER_REQUEST = 10
 
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+
+# Параметры скачки аудио
+DEFAULT_MAX_DOWNLOAD_RETRIES = 3  # Максимум 3 попытки скачивания одного участка
+DOWNLOAD_TIMEOUT_THRESHOLD = 20  # Секунд - порог для повторной попытки скачивания
