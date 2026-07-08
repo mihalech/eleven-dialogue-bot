@@ -8,7 +8,6 @@ config/proxies.txt
 # User files and generated data
 storage/*
 !storage/.gitkeep
-config/available_voices.json
 input/dialogue.txt
 audio/*
 !audio/.gitkeep
